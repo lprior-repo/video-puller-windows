@@ -586,7 +586,7 @@ fn write_subscription_files(
   )
   use _ <- result.try(
     write_subscription_file(layout.recent_subscriptions_file, layout, channels, [
-      #("playlist_end", int.to_string(recent_videos)),
+      #("playlist_items", recent_items(recent_videos)),
     ]),
   )
   use _ <- result.try(write_parallel_files(layout, channels, recent_videos))
@@ -607,7 +607,12 @@ fn write_parallel_files(
   use manifests <- result.try(
     list.try_map(channels, fn(channel) {
       let key = channel_key(channel.url)
-      let directory = layout.root <> "/ytdl-sub/parallel/" <> key
+      // ytdl-sub writes episodes under work_dir/<show>/Season N/<title>
+      // before moving them, and Windows (without the LongPathsEnabled opt-in)
+      // rejects paths over 260 characters. A 64-bit key prefix keeps the job
+      // directory short; archive snapshots keep the full key.
+      let directory =
+        layout.root <> "/ytdl-sub/parallel/" <> string.slice(key, 0, 16)
       use _ <- result.try(create_directory(directory))
       let snapshot =
         layout.root <> "/ytdl-sub/archive-snapshots/" <> key <> ".txt"
@@ -616,7 +621,7 @@ fn write_parallel_files(
         Layout(
           ..layout,
           config_file: directory <> "/config.yaml",
-          work_dir: directory <> "/working",
+          work_dir: directory <> "/w",
           download_days: case is_explicit_video_url(channel.url) {
             True -> 0
             False -> layout.download_days
@@ -639,7 +644,7 @@ fn write_parallel_files(
         child,
         [channel],
         list.append(archive_option, [
-          #("playlist_end", int.to_string(recent_videos)),
+          #("playlist_items", recent_items(recent_videos)),
         ]),
       ))
       Ok(#(
@@ -711,6 +716,14 @@ fn channel_key(url: String) -> String {
   hash(Sha256, url) |> encode_hex
 }
 
+/// Cap every playlist level of the recent pass to its newest entries.
+/// A channel URL is a playlist of tabs (Videos, Shorts, ...): playlist_end
+/// only trims that outer list, so yt-dlp still enumerated every upload in
+/// each tab (hours for a large channel). playlist_items applies per level.
+fn recent_items(recent_videos: Int) -> String {
+  "\"1:" <> int.to_string(recent_videos) <> "\""
+}
+
 /// Newest-uploads window for the recent pass (`RECENT_VIDEOS`)
 fn recent_video_count() -> Int {
   case envoy.get("RECENT_VIDEOS") {
@@ -745,6 +758,26 @@ pub fn subscriptions_content(
   ytdl_options: List(#(String, String)),
   target: media_server.Target,
 ) -> String {
+  let labels =
+    list.map(channels, fn(channel) {
+      // The subscription name is also ytdl-sub's working-directory name, so it
+      // must be filesystem-safe. Already-safe names are returned unchanged.
+      case channel.label {
+        Some(value) -> value
+        None -> subscription_label(channel.url)
+      }
+      |> sanitize_show_directory
+    })
+  let file_name_cap = case platform.is_windows() {
+    True ->
+      subscription_metadata.episode_file_name_block(
+        subscription_metadata.episode_title_limit(
+          [layout.library_dir, layout.work_dir],
+          labels,
+        ),
+      )
+    False -> ""
+  }
   "__preset__:\n"
   <> "  overrides:\n"
   <> "    tv_show_directory: \""
@@ -755,6 +788,7 @@ pub fn subscriptions_content(
   // throttle protection's request pacing stays enabled.
   <> "    enable_resolution_assert: False\n"
   <> subscription_metadata.overrides_block()
+  <> file_name_cap
   <> subscription_metadata.preset_block(layout.download_days)
   <> subscription_metadata.restricted_filter_block(
     subscription_settings.load().skip_restricted,
@@ -767,11 +801,8 @@ pub fn subscriptions_content(
   <> media_server.preset(target)
   <> ":\n"
   <> "  = YouTube:\n"
-  <> list.fold(channels, "", fn(acc, channel) {
-    let label = case channel.label {
-      Some(value) -> value
-      None -> subscription_label(channel.url)
-    }
+  <> list.fold(list.zip(channels, labels), "", fn(acc, pair) {
+    let #(channel, label) = pair
     acc
     <> "    \""
     <> escape_yaml(label)
@@ -1337,12 +1368,28 @@ fn run_engine(
   subscriptions_file: String,
   timeout_ms: Int,
 ) -> Result(PullSummary, String) {
+  let directory =
+    subscriptions_file
+    |> string.split("/")
+    |> list.reverse
+    |> list.drop(1)
+    |> list.reverse
+    |> string.join("/")
+  // The engine also writes its created-files list to this UTF-8 file. On
+  // Windows its console copy is encoded as cp1252 and is lost whenever a title
+  // contains a character outside it (e.g. ｜), which made successful runs
+  // look like "0 files, 2 errors".
+  let transaction_log =
+    directory <> "/" <> phase_name(subscriptions_file) <> "-transaction.log"
+  let _ = simplifile.delete(transaction_log)
   let args = [
     "--suppress-colors",
     "--config",
     config_file,
     "sub",
     subscriptions_file,
+    "--transaction-log",
+    transaction_log,
   ]
   let outcome = case
     shell.run_with_timeout_and_output(
@@ -1356,15 +1403,12 @@ fn run_engine(
   {
     Ok(output) -> {
       // Preserve the engine output on the data disk for troubleshooting.
-      let directory =
-        subscriptions_file
-        |> string.split("/")
-        |> list.reverse
-        |> list.drop(1)
-        |> list.reverse
-        |> string.join("/")
       let _ = simplifile.write(directory <> "/download.log", output.stdout)
-      interpret_run_result(output.exit_code, output.stdout)
+      interpret_run_with_transaction_log(
+        output.exit_code,
+        output.stdout,
+        simplifile.read(transaction_log) |> option.from_result,
+      )
     }
     Error(shell.ExecutionError(message)) ->
       Error("execution error: " <> message)
@@ -1449,7 +1493,26 @@ pub fn interpret_run_result(
   exit_code: Int,
   stdout: String,
 ) -> Result(PullSummary, String) {
+  interpret_run_with_transaction_log(exit_code, stdout, None)
+}
+
+/// As `interpret_run_result`, also reading created files from the engine's
+/// `--transaction-log` file, which survives console encoding failures.
+pub fn interpret_run_with_transaction_log(
+  exit_code: Int,
+  stdout: String,
+  transaction_log: Option(String),
+) -> Result(PullSummary, String) {
   let summary = parse_pull_output(stdout)
+  let summary = case transaction_log {
+    None -> summary
+    Some(log) -> {
+      let files =
+        list.append(summary.added_files, parse_pull_output(log).added_files)
+        |> list.unique
+      PullSummary(..summary, downloaded: list.length(files), added_files: files)
+    }
+  }
   case exit_code, summary.added_files {
     0, _ -> Ok(summary)
     _, [] ->
@@ -1850,13 +1913,19 @@ fn is_media_file(name: String) -> Bool {
 }
 
 fn is_error_line(line: String) -> Bool {
-  string.contains(line, "ERROR")
-  || string.contains(line, "Error:")
-  || string.contains(line, "[error]")
-  || string.contains(
-    string.lowercase(line),
-    "youtube account cookies are no longer valid",
-  )
+  // The frozen Windows engine cannot print some characters to its cp1252
+  // console; Python reports that as a logging error while the download
+  // itself succeeds, so it is not a download failure.
+  !string.contains(line, "UnicodeEncodeError: 'charmap' codec")
+  && {
+    string.contains(line, "ERROR")
+    || string.contains(line, "Error:")
+    || string.contains(line, "[error]")
+    || string.contains(
+      string.lowercase(line),
+      "youtube account cookies are no longer valid",
+    )
+  }
 }
 
 fn first_error_line(output: String) -> String {
@@ -1948,26 +2017,92 @@ fn is_youtube_host(host: String) -> Bool {
 /// labels. The installed ytdl-sub preset uses tv_show_name_sanitized, backed
 /// by yt-dlp sanitize_filename(restricted=False).
 fn sanitize_show_directory(label: String) -> String {
-  let label =
-    label
-    |> string.replace("/", "⧸")
-    |> string.replace("\\", "⧹")
-    |> string.replace("\"", "＂")
-    |> string.replace("*", "＊")
-    |> string.replace(":", "：")
-    |> string.replace("<", "＜")
-    |> string.replace(">", "＞")
-    |> string.replace("?", "？")
-    |> string.replace("|", "｜")
-    |> string.replace("\n", " ")
-  let label = drop_leading_dots(label)
-  case string.starts_with(label, "-") {
+  show_directory_for(label, platform.is_windows())
+}
+
+/// Folder-safe show name. Public with an explicit platform for tests.
+///
+/// On Windows the bundled ytdl-sub logs through the ANSI code page (cp1252).
+/// A subscription name containing any character outside it (full-width
+/// look-alikes such as ？：｜, CJK, ⧸) makes ytdl-sub allocate memory without
+/// bound: over 6 GB within seconds and 71 GB observed, stalling the machine.
+/// Windows names therefore use plain replacements and only cp1252 characters.
+/// Other platforms keep their established folder names.
+pub fn show_directory_for(label: String, windows: Bool) -> String {
+  let label = case windows {
+    True ->
+      label
+      |> string.replace(":", " -")
+      |> string.replace("/", "-")
+      |> string.replace("\\", "-")
+      |> string.replace("|", "-")
+      |> string.replace("\"", "'")
+      |> string.replace("*", "")
+      |> string.replace("<", "")
+      |> string.replace(">", "")
+      |> string.replace("?", "")
+      |> string.replace("\n", " ")
+      |> string.replace("\r", " ")
+      |> string.replace("\t", " ")
+      |> keep_ansi_characters
+      |> collapse_spaces
+    False ->
+      label
+      |> string.replace("/", "⧸")
+      |> string.replace("\\", "⧹")
+      |> string.replace("\"", "＂")
+      |> string.replace("*", "＊")
+      |> string.replace(":", "：")
+      |> string.replace("<", "＜")
+      |> string.replace(">", "＞")
+      |> string.replace("?", "？")
+      |> string.replace("|", "｜")
+      |> string.replace("\n", " ")
+      |> string.replace("\r", " ")
+      |> string.replace("\t", " ")
+  }
+  let label = drop_leading_dots(label) |> drop_trailing_dots_and_spaces
+  let label = case string.starts_with(label, "-") {
     True -> "_" <> string.drop_start(label, 1)
     False ->
       case string.is_empty(label) {
         True -> "_"
         False -> label
       }
+  }
+  // Windows reserves these device names even with an extension (CON.txt),
+  // so suffix them rather than produce a path that cannot be created.
+  case is_windows_reserved_name(label) {
+    True -> label <> "_"
+    False -> label
+  }
+}
+
+/// Drop characters that Windows-1252 cannot encode.
+fn keep_ansi_characters(value: String) -> String {
+  value
+  |> string.to_utf_codepoints
+  |> list.filter(fn(codepoint) {
+    let code = string.utf_codepoint_to_int(codepoint)
+    { code >= 0x20 && code < 0x7F }
+    || { code >= 0xA0 && code <= 0xFF }
+    || list.contains(cp1252_extras, code)
+  })
+  |> string.from_utf_codepoints
+}
+
+/// The non-Latin-1 characters cp1252 places in 0x80-0x9F (€ ‚ ƒ „ … † ‡ ˆ ‰
+/// Š ‹ Œ Ž ‘ ’ “ ” • – — ˜ ™ š › œ ž Ÿ).
+const cp1252_extras = [
+  0x20AC, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+  0x2039, 0x0152, 0x017D, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+  0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x017E, 0x0178,
+]
+
+fn collapse_spaces(value: String) -> String {
+  case string.contains(value, "  ") {
+    True -> collapse_spaces(string.replace(value, "  ", " "))
+    False -> string.trim_start(value)
   }
 }
 
@@ -1976,6 +2111,51 @@ fn drop_leading_dots(value: String) -> String {
     True -> drop_leading_dots(string.drop_start(value, 1))
     False -> value
   }
+}
+
+/// Windows silently strips trailing dots and spaces, so names ending in them
+/// would resolve to a different directory than the one ytdl-sub expects.
+fn drop_trailing_dots_and_spaces(value: String) -> String {
+  case string.ends_with(value, ".") || string.ends_with(value, " ") {
+    True -> drop_trailing_dots_and_spaces(string.drop_end(value, 1))
+    False -> value
+  }
+}
+
+fn is_windows_reserved_name(label: String) -> Bool {
+  let base =
+    label
+    |> string.split(".")
+    |> list.first
+    |> result.unwrap(label)
+    |> string.uppercase
+  list.contains(
+    [
+      "CON",
+      "PRN",
+      "AUX",
+      "NUL",
+      "COM1",
+      "COM2",
+      "COM3",
+      "COM4",
+      "COM5",
+      "COM6",
+      "COM7",
+      "COM8",
+      "COM9",
+      "LPT1",
+      "LPT2",
+      "LPT3",
+      "LPT4",
+      "LPT5",
+      "LPT6",
+      "LPT7",
+      "LPT8",
+      "LPT9",
+    ],
+    base,
+  )
 }
 
 fn valid_channel_id(id: String) -> Bool {

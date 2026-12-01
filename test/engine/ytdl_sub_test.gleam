@@ -3,6 +3,7 @@
 /// Pins the contract with the installed engine: the generated subscriptions
 /// file shape, the channel label, transaction-log parsing and the library
 /// path mapping.
+import domain/media_server
 import engine/ytdl_sub
 import gleam/dict
 import gleam/list
@@ -10,6 +11,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit
 import gleeunit/should
+import infra/platform
 import simplifile
 
 pub fn main() {
@@ -36,6 +38,124 @@ pub fn subscription_label_ignores_tab_and_query_test() {
 pub fn subscription_label_handles_channel_urls_test() {
   ytdl_sub.subscription_label("https://www.youtube.com/channel/UCabc123/")
   |> should.equal("UCabc123")
+}
+
+/// The subscription key is written into ytdl-sub's working-directory path, so
+/// a single-video label must come out with its `?` replaced.
+pub fn subscription_key_for_watch_url_is_filesystem_safe_test() {
+  let output =
+    ytdl_sub.subscriptions_content(
+      ytdl_sub.layout("/tmp/test_ytdl_sub_watch_key"),
+      [ytdl_sub.Channel(None, "https://www.youtube.com/watch?v=jNQXAC9IJxg")],
+      [],
+      media_server.Jellyfin,
+    )
+  let key =
+    ytdl_sub.show_directory_for("watch?v=jNQXAC9IJxg", platform.is_windows())
+  output
+  |> string.contains(
+    "    \"" <> key <> "\": \"https://www.youtube.com/watch?v=jNQXAC9IJxg\"",
+  )
+  |> should.be_true()
+  output |> string.contains("\"watch?v=") |> should.be_false()
+}
+
+/// Labels with Windows-illegal characters must not reach the YAML key raw.
+pub fn subscription_key_replaces_windows_illegal_characters_test() {
+  let output =
+    ytdl_sub.subscriptions_content(
+      ytdl_sub.layout("/tmp/test_ytdl_sub_illegal_key"),
+      [
+        ytdl_sub.Channel(
+          Some("<script>alert(1)</script>"),
+          "https://www.youtube.com/@Computerphile",
+        ),
+      ],
+      [],
+      media_server.Jellyfin,
+    )
+  let key =
+    ytdl_sub.show_directory_for(
+      "<script>alert(1)</script>",
+      platform.is_windows(),
+    )
+  output
+  |> string.contains(
+    "    \"" <> key <> "\": \"https://www.youtube.com/@Computerphile\"",
+  )
+  |> should.be_true()
+  output |> string.contains("<script>") |> should.be_false()
+}
+
+/// Windows show names hold only plain replacements and cp1252 characters:
+/// anything else makes the bundled ytdl-sub allocate memory without bound.
+pub fn windows_show_directory_uses_ansi_safe_names_test() {
+  ytdl_sub.show_directory_for("Numberphile: maths?", True)
+  |> should.equal("Numberphile - maths")
+  ytdl_sub.show_directory_for("<script>alert(1)</script>", True)
+  |> should.equal("scriptalert(1)-script")
+  ytdl_sub.show_directory_for("A|B/C\\D*\"E\"", True)
+  |> should.equal("A-B-C-D'E'")
+  ytdl_sub.show_directory_for("watch?v=jNQXAC9IJxg", True)
+  |> should.equal("watchv=jNQXAC9IJxg")
+  // cp1252 accents and dashes stay; full-width and CJK characters are dropped
+  ytdl_sub.show_directory_for("Québec – Kurzgesagt", True)
+  |> should.equal("Québec – Kurzgesagt")
+  ytdl_sub.show_directory_for("MinutePhysics ？？？", True)
+  |> should.equal("MinutePhysics")
+  ytdl_sub.show_directory_for("日本 Channel ｜ News", True)
+  |> should.equal("Channel News")
+  ytdl_sub.show_directory_for("日本", True) |> should.equal("_")
+}
+
+pub fn other_platforms_keep_existing_show_directories_test() {
+  ytdl_sub.show_directory_for("Dua Lipa: Live/2024", False)
+  |> should.equal("Dua Lipa： Live⧸2024")
+}
+
+/// Already-safe names keep their exact key so existing archive identity holds.
+pub fn subscription_key_keeps_safe_names_unchanged_test() {
+  let output =
+    ytdl_sub.subscriptions_content(
+      ytdl_sub.layout("/tmp/test_ytdl_sub_safe_key"),
+      [
+        ytdl_sub.Channel(
+          Some("Veritasium"),
+          "https://www.youtube.com/@veritasium",
+        ),
+      ],
+      [],
+      media_server.Jellyfin,
+    )
+  output
+  |> string.contains(
+    "    \"Veritasium\": \"https://www.youtube.com/@veritasium\"",
+  )
+  |> should.be_true()
+}
+
+/// Windows reserves device names and strips trailing dots and spaces.
+pub fn subscription_key_handles_windows_reserved_and_trailing_names_test() {
+  let output =
+    ytdl_sub.subscriptions_content(
+      ytdl_sub.layout("/tmp/test_ytdl_sub_reserved_key"),
+      [
+        ytdl_sub.Channel(Some("CON"), "https://www.youtube.com/@one"),
+        ytdl_sub.Channel(Some("lpt1.backup"), "https://www.youtube.com/@two"),
+        ytdl_sub.Channel(Some("Trailing. "), "https://www.youtube.com/@three"),
+      ],
+      [],
+      media_server.Jellyfin,
+    )
+  output
+  |> string.contains("    \"CON_\": \"https://www.youtube.com/@one\"")
+  |> should.be_true()
+  output
+  |> string.contains("    \"lpt1.backup_\": \"https://www.youtube.com/@two\"")
+  |> should.be_true()
+  output
+  |> string.contains("    \"Trailing\": \"https://www.youtube.com/@three\"")
+  |> should.be_true()
 }
 
 pub fn canonical_channel_urls_collapse_tabs_test() {
@@ -333,6 +453,50 @@ pub fn interpret_run_result_accepts_success_test() {
   summary.errors |> should.equal([])
 }
 
+/// On Windows the engine's console copy of the transaction log is lost when a
+/// title has a character outside cp1252; the UTF-8 log file still lists it and
+/// the console encoding failure is not reported as a download error.
+pub fn transaction_log_file_recovers_files_lost_to_console_encoding_test() {
+  let stdout =
+    "--- Logging error ---
+Traceback (most recent call last):
+UnicodeEncodeError: 'charmap' codec can't encode character '\\uff5c' in position 1093: character maps to <undefined>
+Message: 'Transaction log for Show:\\nFiles created:'
+--- Logging error ---
+UnicodeEncodeError: 'charmap' codec can't encode character '\\u2714' in position 72: character maps to <undefined>
+"
+  let log =
+    "Transaction log for Show:
+Files created:
+----------------------------------------
+C:/Videos/library/Show/Season 2016
+  s2016.e080602 - Vectors ｜ Chapter 1.webm
+  s2016.e080602 - Vectors ｜ Chapter 1.nfo
+"
+  let summary =
+    ytdl_sub.interpret_run_with_transaction_log(0, stdout, Some(log))
+    |> should.be_ok()
+  summary.added_files
+  |> should.equal([
+    "C:/Videos/library/Show/Season 2016/s2016.e080602 - Vectors ｜ Chapter 1.webm",
+  ])
+  summary.errors |> should.equal([])
+}
+
+/// Files printed to the console and the log file are counted once.
+pub fn transaction_log_file_does_not_double_count_test() {
+  let output =
+    "Files created:
+----------------------------------------
+/var/library/Channel One
+  Video One.mp4
+"
+  let summary =
+    ytdl_sub.interpret_run_with_transaction_log(0, output, Some(output))
+    |> should.be_ok()
+  summary.downloaded |> should.equal(1)
+}
+
 /// A non-zero exit keeps the downloads that did land, with failures reported
 pub fn interpret_run_result_keeps_downloads_on_partial_failure_test() {
   let summary =
@@ -455,7 +619,9 @@ pub fn managed_labels_reconcile_using_cached_ids_and_ytdlp_sanitization_test() {
   ]
 
   ytdl_sub.managed_labels(channels, cache, library)
-  |> should.equal(["Dua Lipa： Live⧸2024"])
+  |> should.equal([
+    ytdl_sub.show_directory_for("Dua Lipa: Live/2024", platform.is_windows()),
+  ])
 }
 
 pub fn managed_labels_use_cached_title_for_unlabeled_channel_test() {
@@ -487,7 +653,10 @@ pub fn managed_labels_resolve_collisions_after_ytdlp_sanitization_test() {
     root <> "/channel_ids.tsv",
     root <> "/library",
   )
-  |> should.equal(["Foo？", "Foo？ (two)"])
+  |> should.equal(case platform.is_windows() {
+    True -> ["Foo", "Foo (two)"]
+    False -> ["Foo？", "Foo？ (two)"]
+  })
   let _ = simplifile.delete(root)
   Nil
 }
@@ -707,7 +876,7 @@ pub fn write_subscriptions_writes_recent_pass_file_test() {
     simplifile.read(layout.recent_subscriptions_file) |> should.be_ok()
 
   // The backfill list carries no recent window: it walks the full history
-  backfill |> string.contains("playlist_end") |> should.be_false()
+  backfill |> string.contains("playlist_items") |> should.be_false()
   backfill
   |> string.contains("\"Fireship\": \"https://www.youtube.com/@Fireship\"")
   |> should.be_true()
@@ -716,8 +885,11 @@ pub fn write_subscriptions_writes_recent_pass_file_test() {
   // and writes into the same library. `ytdl_options` is a plugin, so it sits
   // beside the overrides block - nesting it there fails engine validation.
   recent
-  |> string.contains("  ytdl_options:\n    playlist_end: 3\n")
+  |> string.contains("  ytdl_options:\n    playlist_items: \"1:3\"\n")
   |> should.be_true()
+  // playlist_end trims only a channel's outer tab list, so every upload in
+  // each tab was still enumerated; it must not come back
+  recent |> string.contains("playlist_end") |> should.be_false()
   recent
   |> string.contains("tv_show_directory: \"" <> layout.library_dir <> "\"")
   |> should.be_true()

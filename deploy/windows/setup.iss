@@ -41,6 +41,7 @@ VersionInfoTextVersion={#SourceSha}
 [Tasks]
 Name: "startup"; Description: "Start Video Puller when I sign in"; GroupDescription: "Options:"; Flags: unchecked
 Name: "jellyfin"; Description: "Install Jellyfin to play my downloads (recommended)"; Flags: checkedonce; Check: OfferJellyfin
+Name: "jellyfinstartup"; Description: "Start Jellyfin when I sign in"; GroupDescription: "Options:"; Flags: unchecked; Check: OfferJellyfin
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{tmp}\payload"; Flags: dontcopy recursesubdirs createallsubdirs
@@ -51,6 +52,8 @@ Source: "{#PayloadDir}\uninstall.ps1"; DestDir: "{app}\setup"; Flags: ignorevers
 
 [Icons]
 Name: "{userprograms}\Video Puller"; Filename: "{app}\VideoPuller.exe"; WorkingDir: "{app}"; Comment: "Your YouTube channels, ready for Jellyfin"
+; Per-user logon start for Jellyfin, only when the user opted in and Jellyfin is installed.
+Name: "{userstartup}\Jellyfin Server"; Filename: "{pf64}\Jellyfin\Server\jellyfin.exe"; Parameters: "--datadir ""{localappdata}\Jellyfin\Server"""; WorkingDir: "{pf64}\Jellyfin\Server"; Tasks: jellyfinstartup; Check: JellyfinInstalled; Comment: "Starts the Jellyfin server for Video Puller"
 
 [Run]
 Filename: "{app}\VideoPuller.exe"; Description: "Open Video Puller"; Flags: nowait postinstall skipifsilent

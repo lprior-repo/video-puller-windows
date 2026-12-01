@@ -48,7 +48,12 @@ make_stage(Stage, Final) ->
             case file:change_mode(Stage, 8#700) of
                 ok -> case write_marker(Stage, "staging") of
                 ok -> {ok, {true, unicode:characters_to_binary(Stage), unicode:characters_to_binary(Final)}};
-                Error -> _ = file:del_dir(Stage), Error
+                Error ->
+                    %% A marker written before its sync failed would keep the
+                    %% directory non-empty and leave a stray .partial behind.
+                    _ = file:delete(filename:join(Stage, ?MARKER)),
+                    _ = file:del_dir(Stage),
+                    Error
                 end;
                 {error, Why} -> _ = file:del_dir(Stage), {error, reason(Why)}
             end;

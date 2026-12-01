@@ -6,6 +6,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import infra/db
+import infra/platform
 import simplifile
 
 pub type Summary {
@@ -90,18 +91,17 @@ fn reject_same_database(
   source: String,
   destination: String,
 ) -> Result(Nil, String) {
-  use source_info <- result.try(
-    simplifile.file_info(source)
+  // Device and inode on POSIX; volume serial and file index on Windows, where
+  // Erlang reports inode 0 for every file. Hard links share one identity.
+  use source_id <- result.try(
+    platform.file_identity(source)
     |> result.map_error(fn(_) { "cannot stat source database" }),
   )
-  use destination_info <- result.try(
-    simplifile.file_info(destination)
+  use destination_id <- result.try(
+    platform.file_identity(destination)
     |> result.map_error(fn(_) { "cannot stat destination database" }),
   )
-  case
-    source_info.dev == destination_info.dev
-    && source_info.inode == destination_info.inode
-  {
+  case source_id == destination_id {
     True -> Error("source and destination point to the same physical database")
     False -> Ok(Nil)
   }

@@ -28,3 +28,7 @@ pub fn find_executable(name: String) -> Result(String, String)
 
 @external(erlang, "video_puller_platform_ffi", "windows_command")
 pub fn windows_command(args: List(String)) -> Result(String, String)
+
+/// Identity of the file a path resolves to; hard links share one identity.
+@external(erlang, "video_puller_platform_ffi", "file_identity")
+pub fn file_identity(path: String) -> Result(String, String)

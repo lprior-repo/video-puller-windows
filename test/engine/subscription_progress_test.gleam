@@ -50,6 +50,17 @@ pub fn progress_updates_track_percent_and_terminal_status_test() {
   running.phase |> should.equal("recent")
   running.percent |> should.equal(Some(25))
 
+  // A Windows logging-encoding failure is not a download status
+  subscription_progress.observe(
+    root,
+    "recent",
+    "channel-a",
+    "UnicodeEncodeError: 'charmap' codec can't encode character '\\u2714' in position 53: character maps to <undefined>",
+  )
+  let assert [still_running] = subscription_progress.read_snapshots(root)
+  still_running.message
+  |> should.equal("[download] 25.0% of 1.00GiB at 4.00MiB/s")
+
   subscription_progress.finish(root, "recent", "channel-a", Ok(Nil))
   let assert [completed] = subscription_progress.read_snapshots(root)
   completed.status |> should.equal("completed")

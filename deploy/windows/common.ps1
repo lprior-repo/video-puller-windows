@@ -118,7 +118,11 @@ function Set-VpPrivateDirectory([string]$Path) {
         $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow')
         $acl.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    # Set-Acl in Windows PowerShell 5.1 rewrites every security section once the
+    # directory already has a protected ACL, which needs SeSecurityPrivilege and
+    # made every upgrade fail for a standard user. SetAccessControl persists
+    # only the owner and access sections modified above.
+    ([IO.DirectoryInfo]::new($Path)).SetAccessControl($acl)
 }
 
 function Test-VpPackage([string]$PackageDirectory) {

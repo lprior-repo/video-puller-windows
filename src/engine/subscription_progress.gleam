@@ -299,6 +299,11 @@ fn meaningful_line(line: String) -> Bool {
   let line = string.trim(line)
   !string.is_empty(line)
   && !string.contains(line, "X-Plex-Token")
+  // Frozen Windows ytdl-sub logs through the ANSI code page, so printing a
+  // symbol such as its summary's check mark fails inside Python's logging
+  // with this error. The download itself is unaffected; showing it as the
+  // final status would make a successful channel look broken.
+  && !string.contains(line, "UnicodeEncodeError: 'charmap' codec")
   && list.any(
     [
       "[download]",

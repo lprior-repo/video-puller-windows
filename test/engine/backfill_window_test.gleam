@@ -28,13 +28,13 @@ pub fn full_pass_keeps_selected_window_and_traverses_archives_test() {
   full
   |> string.contains("  ytdl_options:\n    break_on_existing: False\n")
   |> should.be_true()
-  full |> string.contains("playlist_end") |> should.be_false()
+  full |> string.contains("playlist_items") |> should.be_false()
 
   let recent =
     simplifile.read(layout.recent_subscriptions_file) |> should.be_ok()
   recent |> string.contains("after: \"today-30days\"") |> should.be_true()
   recent
-  |> string.contains("  ytdl_options:\n    playlist_end: 5\n")
+  |> string.contains("  ytdl_options:\n    playlist_items: \"1:5\"\n")
   |> should.be_true()
   recent |> string.contains("break_on_existing: False") |> should.be_false()
 

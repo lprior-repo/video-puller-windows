@@ -26,8 +26,11 @@ persisted exponential backoff from five minutes up to one hour.
 
 The default is one subscription worker, with one-second extraction-request
 pauses and randomized five-to-ten-second download pauses. Caption selection is
-English only (`en.*`, including `en-orig`); do not use `.*-orig`, which fetches
-tracks from many translated audio languages and can exhaust the poll deadline.
+English only, as exact tracks (`en`, `en-orig`, `en-US`, `en-GB`). Do not use
+`en.*`: it also matches YouTube's auto-translated tracks (`en-es`, `en-ar`, ...),
+about twenty extra requests per video, which triggers HTTP 429. Do not use
+`.*-orig`, which fetches tracks from many translated audio languages and can
+exhaust the poll deadline.
 
 - **Channel list**: `${DATA_DIR:-./data}/ytdl-sub/channels.txt`, one channel per
   line — either a URL or `Display Name = URL` — `#` comments allowed; seeded

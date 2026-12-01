@@ -2,7 +2,8 @@
 -include_lib("kernel/include/file.hrl").
 -export([is_windows/0, normalize_path/1, path_key/1, is_absolute/1,
          absolute_path/1, dirname/1, basename/1, join/2, find_executable/1,
-         windows_command/1, sync_directory/1, sync_file/1, publish_directory/2]).
+         windows_command/1, sync_directory/1, sync_file/1, publish_directory/2,
+         file_identity/1]).
 
 is_windows() -> element(1, os:type()) =:= win32.
 
@@ -104,6 +105,20 @@ collect(Port, Acc, Deadline) ->
     after Remaining ->
         catch port_close(Port),
         {error, <<"Windows filesystem operation timed out">>}
+    end.
+
+%% Stable identity of the file a path resolves to, equal for hard links.
+%% Erlang reports inode 0 on Windows, so ask the platform helper there.
+file_identity(Path) ->
+    case is_windows() of
+        true -> windows_command([<<"file-id">>, unicode:characters_to_binary(Path)]);
+        false ->
+            case file:read_file_info(Path, [raw]) of
+                {ok, #file_info{major_device = Device, inode = Inode}} ->
+                    {ok, unicode:characters_to_binary(io_lib:format("~b:~b",
+                        [Device, Inode]))};
+                {error, _} -> {error, <<"cannot stat file">>}
+            end
     end.
 
 %% Windows flushes files through a write-through handle. POSIX directory fsync

@@ -6,7 +6,10 @@ request(Base, Token, Method, Path) ->
         {ok, _} = application:ensure_all_started(inets),
         {ok, _} = application:ensure_all_started(ssl),
         Url = unicode:characters_to_list(<<Base/binary, Path/binary>>),
-        Headers = [{"X-Emby-Token", binary_to_list(Token)}, {"Accept", "application/json"}],
+        %% Jellyfin 12 rejects the legacy X-Emby-Token header with 401; the
+        %% MediaBrowser Authorization scheme works on Jellyfin 10.x through 12.
+        Headers = [{"Authorization", "MediaBrowser Token=\"" ++ binary_to_list(Token) ++ "\""},
+                   {"Accept", "application/json"}],
         {Verb, Request} = case Method of
             <<"GET">> -> {get, {Url, Headers}};
             <<"POST">> -> {post, {Url, Headers, "application/json", <<>>}}

@@ -6,8 +6,10 @@ durable download history and media-server integration.
 
 ## Windows and Jellyfin
 
+**New here? Follow the [Easy Setup Guide](docs/EASY-SETUP.md)**: plain step-by-step instructions, a troubleshooting table, and a help prompt.
+
 Download **VideoPuller-Setup.exe** from the newest
-[Windows preview release](https://github.com/lprior-repo/video-puller/releases).
+[release](../../releases/latest).
 Run it, choose your video folder, and finish setup. The installer includes the
 application and its download tools, and can run the bundled official Jellyfin
 installer. It preserves an existing registered Jellyfin installation.

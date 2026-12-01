@@ -20,8 +20,14 @@ pub fn request_uses_header_auth_and_does_not_follow_redirects_test() {
     )
   let assert [first_line, ..] = string.split(request, "\r\n")
   string.contains(first_line, "fixture-token") |> should.be_false()
-  string.contains(string.lowercase(request), "x-emby-token: fixture-token")
+  // Jellyfin 12 rejects the legacy X-Emby-Token header with 401
+  string.contains(
+    string.lowercase(request),
+    "authorization: mediabrowser token=\"fixture-token\"",
+  )
   |> should.be_true()
+  string.contains(string.lowercase(request), "x-emby-token")
+  |> should.be_false()
 }
 
 pub fn watched_deletion_is_opt_in_and_excludes_active_and_resuming_items_test() {
@@ -75,7 +81,7 @@ pub fn private_key_file_is_read_locally_and_refresh_is_library_scoped_test() {
       string.contains(request, "/Library/Refresh") |> should.be_false()
       string.contains(
         string.lowercase(request),
-        "x-emby-token: fixture-file-token",
+        "authorization: mediabrowser token=\"fixture-file-token\"",
       )
       |> should.be_true()
     },

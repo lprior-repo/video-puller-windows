@@ -22,6 +22,23 @@ internal static class Platform
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool MoveFileEx(string source, string destination, uint flags);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation information);
+
     private static void Require(bool success)
     {
         if (!success) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -79,6 +96,20 @@ internal static class Platform
                     break;
                 case "sync-file":
                     SyncFile(path, false);
+                    break;
+                case "file-id":
+                    // Volume serial plus file index identifies a file across
+                    // hard links; Erlang reports inode 0 for every file here.
+                    // No access rights requested, sharing everything, so an
+                    // open database is never disturbed.
+                    using (SafeFileHandle handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                    {
+                        Require(!handle.IsInvalid);
+                        ByHandleFileInformation info;
+                        Require(GetFileInformationByHandle(handle, out info));
+                        Console.WriteLine(info.VolumeSerialNumber.ToString("X8") + ":" +
+                            info.FileIndexHigh.ToString("X8") + info.FileIndexLow.ToString("X8"));
+                    }
                     break;
                 case "publish-directory":
                     if (args.Length != 3) throw new ArgumentException("Destination required");

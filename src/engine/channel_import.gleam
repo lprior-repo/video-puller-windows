@@ -198,6 +198,34 @@ pub fn has_pending_changes(channels_file: String) -> Result(Bool, String) {
   }
 }
 
+/// True when the staged desired list only adds channels: every active entry
+/// (URL and label) is still present. Such a change cannot require stopping or
+/// retiring anything, so it can wait for an in-flight poll to finish.
+pub fn pending_change_is_additive(
+  channels_file: String,
+) -> Result(Bool, String) {
+  let path = desired_path(channels_file)
+  case simplifile.is_file(path) {
+    Ok(False) -> Ok(False)
+    Error(_) -> Error("cannot check desired channel file " <> path)
+    Ok(True) -> {
+      use desired <- result.try(
+        simplifile.read(path)
+        |> result.map_error(fn(_) {
+          "cannot read desired channel file " <> path
+        }),
+      )
+      use desired <- result.try(parse_persisted_channels(desired))
+      use active <- result.try(read_channel_file(channels_file))
+      use active <- result.try(parse_persisted_channels(active))
+      Ok(
+        desired != []
+        && list.all(active, fn(channel) { list.contains(desired, channel) }),
+      )
+    }
+  }
+}
+
 /// Add one channel to desired state without replacing the rest of the list.
 /// If no desired snapshot exists yet, the current active list is the base.
 pub fn add_desired_channel(

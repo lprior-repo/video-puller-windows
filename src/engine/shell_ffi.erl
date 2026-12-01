@@ -255,9 +255,9 @@ read_line(Port) ->
 read_line_timeout(Port, Timeout) ->
     receive
         {Port, {data, {eol, Bytes}}} ->
-            {ok, {output_line, list_to_binary(Bytes)}};
+            {ok, {output_line, utf8_line(list_to_binary(Bytes))}};
         {Port, {data, {noeol, Bytes}}} ->
-            {ok, {output_line, list_to_binary(Bytes)}};
+            {ok, {output_line, utf8_line(list_to_binary(Bytes))}};
         {Port, eof} ->
             {ok, end_of_stream};
         {Port, {exit_status, Code}} ->
@@ -267,6 +267,47 @@ read_line_timeout(Port, Timeout) ->
     after Timeout ->
         {error, timeout}
     end.
+
+%% Gleam strings must be valid UTF-8. Frozen Windows tools (PyInstaller builds
+%% of ytdl-sub/yt-dlp ignore PYTHONUTF8) write console output in the ANSI code
+%% page, so a title such as "We’ve" arrives as the cp1252 byte 16#92 and makes
+%% string functions raise badarg. Valid UTF-8 passes through unchanged; any
+%% other line is decoded as Windows-1252.
+utf8_line(Bin) ->
+    case unicode:characters_to_binary(Bin, utf8, utf8) of
+        Utf8 when is_binary(Utf8) -> Utf8;
+        _ -> unicode:characters_to_binary([cp1252_char(B) || <<B>> <= Bin])
+    end.
+
+cp1252_char(16#80) -> 16#20AC;
+cp1252_char(16#82) -> 16#201A;
+cp1252_char(16#83) -> 16#0192;
+cp1252_char(16#84) -> 16#201E;
+cp1252_char(16#85) -> 16#2026;
+cp1252_char(16#86) -> 16#2020;
+cp1252_char(16#87) -> 16#2021;
+cp1252_char(16#88) -> 16#02C6;
+cp1252_char(16#89) -> 16#2030;
+cp1252_char(16#8A) -> 16#0160;
+cp1252_char(16#8B) -> 16#2039;
+cp1252_char(16#8C) -> 16#0152;
+cp1252_char(16#8E) -> 16#017D;
+cp1252_char(16#91) -> 16#2018;
+cp1252_char(16#92) -> 16#2019;
+cp1252_char(16#93) -> 16#201C;
+cp1252_char(16#94) -> 16#201D;
+cp1252_char(16#95) -> 16#2022;
+cp1252_char(16#96) -> 16#2013;
+cp1252_char(16#97) -> 16#2014;
+cp1252_char(16#98) -> 16#02DC;
+cp1252_char(16#99) -> 16#2122;
+cp1252_char(16#9A) -> 16#0161;
+cp1252_char(16#9B) -> 16#203A;
+cp1252_char(16#9C) -> 16#0153;
+cp1252_char(16#9E) -> 16#017E;
+cp1252_char(16#9F) -> 16#0178;
+cp1252_char(B) when B >= 16#80, B =< 16#9F -> 16#FFFD;
+cp1252_char(B) -> B.
 
 %% Keep cleanup independent of the caller: a crashed/killed worker cannot
 %% execute its own timeout cleanup, and closing its port does not kill a child.

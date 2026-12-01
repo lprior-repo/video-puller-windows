@@ -275,32 +275,30 @@ fn handle_message(
       actor.continue(state)
     }
     ReloadChannels -> {
-      let stopped = disarm_watchdog(disarm_timer(state))
-      stop_active_worker(stopped)
-      let stopped =
-        SubscriptionState(
-          ..stopped,
-          is_polling: False,
-          worker: None,
-          worker_monitor: None,
-          reconcile_pending: True,
-        )
-      case stopped.config.enabled {
-        True -> start_poll(stopped)
-        False -> {
-          let reconciled = case
-            channel_reconciler.reconcile(stopped.db, ytdl_sub.layout_from_env())
-          {
-            Ok(_) -> True
-            Error(message) -> {
-              io.println("Channel reconciliation failed: " <> message)
-              False
-            }
-          }
-          actor.continue(
-            SubscriptionState(..stopped, reconcile_pending: !reconciled),
+      // Adding channels must not throw away an in-flight poll's downloads:
+      // defer purely additive changes until it finishes. The periodic
+      // CheckDesiredChannels sees the pending change and reloads then.
+      // Removals and renames still stop the poll before reconciling.
+      let defer = case state.is_polling {
+        True ->
+          channel_import.pending_change_is_additive(
+            ytdl_sub.layout_from_env().channels_file,
           )
+          == Ok(True)
+        False -> False
+      }
+      case defer {
+        True -> {
+          case state.reconcile_pending {
+            True -> Nil
+            False ->
+              io.println(
+                "Channel additions will apply when the current check finishes",
+              )
+          }
+          actor.continue(SubscriptionState(..state, reconcile_pending: True))
         }
+        False -> reload_channels(state)
       }
     }
     Poll -> {
@@ -815,6 +813,40 @@ fn effective_pull_timeout_ms(interval_minutes: Int) -> Int {
     pull_timeout_ms(),
     int.max(safe_minutes(interval_minutes) * 60_000 - 120_000, 1000),
   )
+}
+
+/// Stop any active poll, then apply the staged channel list: start a fresh
+/// poll when automatic downloads are enabled, otherwise reconcile directly.
+fn reload_channels(
+  state: SubscriptionState,
+) -> actor.Next(SubscriptionState, SubscriptionMessage) {
+  let stopped = disarm_watchdog(disarm_timer(state))
+  stop_active_worker(stopped)
+  let stopped =
+    SubscriptionState(
+      ..stopped,
+      is_polling: False,
+      worker: None,
+      worker_monitor: None,
+      reconcile_pending: True,
+    )
+  case stopped.config.enabled {
+    True -> start_poll(stopped)
+    False -> {
+      let reconciled = case
+        channel_reconciler.reconcile(stopped.db, ytdl_sub.layout_from_env())
+      {
+        Ok(_) -> True
+        Error(message) -> {
+          io.println("Channel reconciliation failed: " <> message)
+          False
+        }
+      }
+      actor.continue(
+        SubscriptionState(..stopped, reconcile_pending: !reconciled),
+      )
+    }
+  }
 }
 
 /// Start one engine poll in its own process, with a watchdog

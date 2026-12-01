@@ -260,6 +260,45 @@ pub fn pending_changes_detects_staged_and_applied_state_test() {
   let _ = simplifile.delete(desired_file)
 }
 
+pub fn pending_change_is_additive_only_when_nothing_is_removed_or_renamed_test() {
+  let channels_file = "/tmp/channel_import_additive_channels.txt"
+  let desired_file = "/tmp/channel_import_additive_desired-channels.txt"
+  let _ = simplifile.delete(channels_file)
+  let _ = simplifile.delete(desired_file)
+  let keep = "Keep = https://www.youtube.com/@keep\n"
+  let _ = simplifile.write(channels_file, keep)
+
+  // No staged desired file: nothing to defer
+  channel_import.pending_change_is_additive(channels_file)
+  |> should.equal(Ok(False))
+
+  let _ =
+    simplifile.write(
+      desired_file,
+      keep <> "Added = https://www.youtube.com/@added\n",
+    )
+  channel_import.pending_change_is_additive(channels_file)
+  |> should.equal(Ok(True))
+
+  // Removing an active channel requires stopping the current poll
+  let _ =
+    simplifile.write(desired_file, "Added = https://www.youtube.com/@added\n")
+  channel_import.pending_change_is_additive(channels_file)
+  |> should.equal(Ok(False))
+
+  // A rename changes the show directory, so it is not additive either
+  let _ =
+    simplifile.write(
+      desired_file,
+      "Renamed = https://www.youtube.com/@keep\nAdded = https://www.youtube.com/@added\n",
+    )
+  channel_import.pending_change_is_additive(channels_file)
+  |> should.equal(Ok(False))
+
+  let _ = simplifile.delete(channels_file)
+  let _ = simplifile.delete(desired_file)
+}
+
 pub fn pending_empty_desired_state_is_error_test() {
   let channels_file = "/tmp/channel_import_pending_empty_channels.txt"
   let desired_file = "/tmp/channel_import_pending_empty_desired-channels.txt"
