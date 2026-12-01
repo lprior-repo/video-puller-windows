@@ -6,7 +6,7 @@ durable download history and media-server integration.
 
 ## Windows and Jellyfin
 
-**New here? Follow the [Easy Setup Guide](docs/EASY-SETUP.md)**: plain step-by-step instructions, a troubleshooting table, and a help prompt.
+**New here? Follow the [Easy Setup Guide](docs/EASY-SETUP.md)**: plain step-by-step instructions, a troubleshooting table, and a help prompt. Helping someone else? Paste the [guided setup prompt](docs/SETUP-PROMPT.md) into Claude and it walks them through every step.
 
 Download **VideoPuller-Setup.exe** from the newest
 [release](../../releases/latest).

@@ -13,6 +13,9 @@ this computer, your TV or your phone. Setup takes about 20 minutes, once.
 disk space, and **VideoPuller-Setup.exe** from the
 [Releases page](../../../releases/latest) (under *Assets*).
 
+Prefer to be talked through it? Paste the [guided setup prompt](SETUP-PROMPT.md)
+into Claude and it walks you through every step, one at a time.
+
 ---
 
 ## Step 1: Install (about 5 minutes)
